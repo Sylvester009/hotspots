@@ -33,8 +33,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         >
           Skip to content
         </a>
-        <header className="relative z-10 border-b border-black/[0.06] bg-[#fcfaf8]/90 backdrop-blur">
-          <div className="mx-auto flex h-[76px] max-w-7xl items-center justify-between px-5 sm:px-8 lg:px-12">
+        <header className="relative z-10 border-b border-border bg-background/90 backdrop-blur">
+          <div className="page-container flex h-[76px] items-center justify-between">
             <Link
               href="/"
               aria-label="hotspots home"
@@ -70,8 +70,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           </div>
         </header>
         {children}
-        <footer className="border-t border-black/[0.06]">
-          <div className="mx-auto flex max-w-7xl flex-col gap-2 px-5 py-7 text-sm text-muted-foreground sm:flex-row sm:items-center sm:justify-between sm:px-8 lg:px-12">
+        <footer className="border-t border-border">
+          <div className="page-container flex flex-col gap-2 py-7 text-sm text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
             <span className="font-semibold tracking-[-0.03em] text-foreground">
               hotspots
             </span>
