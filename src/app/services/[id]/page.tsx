@@ -11,7 +11,9 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { buttonVariants } from "@/components/ui/button";
+import AppointmentPicker from "@/components/appointment-picker";
 import { demoServices } from "@/lib/data";
+import { TIME_ZONE } from "@/lib/availability";
 
 const formatPrice = new Intl.NumberFormat("en-NG", {
   style: "currency",
@@ -171,10 +173,13 @@ export default async function ServiceDetailsPage({
               id="appointment-booking-heading"
               className="mt-3 text-2xl font-semibold tracking-[-0.04em] text-foreground sm:text-3xl"
             >
-              Booking 
+              Choose your appointment
             </h2>
-            
+            <p className="mt-3 text-sm leading-7 text-muted-foreground sm:text-base">
+              Select an available date and time for {service.name}.
+            </p>
           </div>
+          <AppointmentPicker service={service} timeZone={TIME_ZONE} />
         </div>
       </section>
     </main>
