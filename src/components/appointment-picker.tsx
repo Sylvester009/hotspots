@@ -17,7 +17,7 @@ import {
   type Booking,
   type BookingRequest,
 } from "@/lib/booking";
-import type { DemoService } from "@/lib/data";
+import type { HiringServiceDetails } from "@/lib/hiring-services";
 import {
   formatDate,
   getAvailability,
@@ -53,7 +53,7 @@ export default function AppointmentPicker({
   service,
   timeZone,
 }: {
-  service: DemoService;
+  service: Pick<HiringServiceDetails, "id" | "price">;
   timeZone: string;
 }) {
   const [availability, setAvailability] = useState<AvailabilityDay[]>([]);

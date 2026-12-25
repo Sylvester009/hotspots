@@ -1,10 +1,9 @@
 import type { Metadata } from "next";
 import ServiceCatalog from "@/components/service-catalog";
-import { demoServices } from "@/lib/data";
 
 export const metadata: Metadata = {
   title: "Explore services | hotspots",
-  description: "Browse a sample collection of beauty services and providers.",
+  description: "Browse beauty services from independent providers.",
 };
 
 export default function HomePage() {
@@ -29,7 +28,7 @@ export default function HomePage() {
         </div>
       </section>
 
-      <ServiceCatalog services={demoServices} />
+      <ServiceCatalog />
     </main>
   );
 }
