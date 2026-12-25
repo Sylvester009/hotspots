@@ -174,9 +174,6 @@ export default function ProviderDetailsClient({ id }: { id: string }) {
   }
 
   const { provider } = currentLoadState;
-  const hasAvailabilityDetails = provider.availability.some(
-    (entry) => Object.keys(entry).length > 0,
-  );
 
   return (
     <main id="main" className="pb-16 sm:pb-24">
