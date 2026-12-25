@@ -1,40 +1,78 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import Link from "next/link";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { CheckCircle2, LoaderCircle } from "lucide-react";
+import {
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  LoaderCircle,
+} from "lucide-react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
+import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { customerEmailSchema } from "@/lib/booking";
+import { formatDate } from "@/lib/availability";
 import {
-  customerEmailSchema,
-  BookingErrorSchema,
-  BookingRequestSchema,
-  BookingResponseSchema,
-  type Booking,
-  type BookingRequest,
-} from "@/lib/booking";
-import type { HiringServiceDetails } from "@/lib/hiring-services";
-import {
-  formatDate,
-  getAvailability,
-  type AvailabilityDay,
-} from "@/lib/availability";
-import { formatInTimeZone } from "date-fns-tz";
+  createHiringBooking,
+  fetchHiringAvailabilityCalendar,
+  fetchHiringAvailableSlots,
+  HiringApiError,
+  hiringBookingRequestSchema,
+  type AvailabilityCalendarResponse,
+  type AvailableSlotsResponse,
+  type HiringBookingRequest,
+  type HiringBookingResponse,
+  type HiringServiceDetails,
+} from "@/lib/hiring-services";
 
 const bookingFormSchema = z.object({ email: customerEmailSchema });
 type BookingFormValues = z.infer<typeof bookingFormSchema>;
+type CalendarDay = AvailabilityCalendarResponse["calendar"][number];
+type AvailableSlot = AvailableSlotsResponse["slots"][number] & {
+  startsAt: string;
+};
+
+type CalendarLoadState =
+  | {
+      key: string;
+      status: "success";
+      calendar: CalendarDay[];
+    }
+  | {
+      key: string;
+      status: "error";
+      error: Error;
+    };
+
+type SlotsLoadState =
+  | {
+      key: string;
+      status: "success";
+      slots: AvailableSlot[];
+    }
+  | {
+      key: string;
+      status: "error";
+      error: Error;
+    };
 
 type BookingAttempt = {
   fingerprint: string;
   idempotencyKey: string;
-  payload: BookingRequest;
-  simulateResponseLoss: boolean;
+  payload: HiringBookingRequest;
 };
 
+type BookingConfirmation = HiringBookingResponse & { email: string };
 type BookingStatus =
   | "idle"
   | "submitting"
@@ -49,22 +87,36 @@ const priceFormatter = new Intl.NumberFormat("en-NG", {
   maximumFractionDigits: 0,
 });
 
+const weekdayLabels = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+function getError(error: unknown, message: string) {
+  return error instanceof Error ? error : new Error(message);
+}
+
 export default function AppointmentPicker({
   service,
   timeZone,
 }: {
-  service: Pick<HiringServiceDetails, "id" | "price">;
+  service: Pick<HiringServiceDetails, "id" | "name" | "price" | "provider">;
   timeZone: string;
 }) {
-  const [availability, setAvailability] = useState<AvailabilityDay[]>([]);
+  const [visibleMonth, setVisibleMonth] = useState(() => {
+    const currentMonth = formatInTimeZone(new Date(), timeZone, "yyyy-MM");
+    const [year, month] = currentMonth.split("-").map(Number);
+    return { year, month };
+  });
+  const [calendarRetryCount, setCalendarRetryCount] = useState(0);
+  const [calendarLoadState, setCalendarLoadState] =
+    useState<CalendarLoadState | null>(null);
   const [selectedDate, setSelectedDate] = useState("");
+  const [slotRetryCount, setSlotRetryCount] = useState(0);
+  const [slotsLoadState, setSlotsLoadState] =
+    useState<SlotsLoadState | null>(null);
   const [selectedSlot, setSelectedSlot] = useState<string | null>(null);
   const [bookingStatus, setBookingStatus] = useState<BookingStatus>("idle");
   const [bookingMessage, setBookingMessage] = useState<string | null>(null);
-  const [confirmedBooking, setConfirmedBooking] = useState<Booking | null>(
-    null,
-  );
-  const [simulateResponseLoss, setSimulateResponseLoss] = useState(false);
+  const [confirmedBooking, setConfirmedBooking] =
+    useState<BookingConfirmation | null>(null);
   const pendingAttemptRef = useRef<BookingAttempt | null>(null);
   const confirmationHeadingRef = useRef<HTMLHeadingElement>(null);
   const form = useForm<BookingFormValues>({
@@ -73,13 +125,165 @@ export default function AppointmentPicker({
   });
   const emailRegistration = form.register("email");
 
-  const selectedDay = availability.find((day) => day.date === selectedDate);
-  const suggestedDates = availability
-    .filter((day) => day.date !== selectedDate && day.slots.length > 0)
-    .slice(0, 3);
-  const timeZoneOffset = formatInTimeZone(new Date(), timeZone, "zzz");
+  const monthKey = `${visibleMonth.year}-${String(visibleMonth.month).padStart(2, "0")}`;
+  const calendarRequestKey = `${service.provider.id}:${service.id}:${monthKey}:${calendarRetryCount}`;
+  const calendarState =
+    calendarLoadState?.key === calendarRequestKey ? calendarLoadState : null;
+  const calendarDays =
+    calendarState?.status === "success" ? calendarState.calendar : [];
+  const calendarError =
+    calendarState?.status === "error" ? calendarState.error : null;
+  const isCalendarPending = calendarState === null;
+  const today = formatInTimeZone(new Date(), timeZone, "yyyy-MM-dd");
+  const monthLabel = formatInTimeZone(
+    new Date(Date.UTC(visibleMonth.year, visibleMonth.month - 1, 1, 12)),
+    timeZone,
+    "MMMM yyyy",
+  );
+
+  const slotsRequestKey = selectedDate
+    ? `${service.provider.id}:${service.id}:${selectedDate}:${slotRetryCount}`
+    : "";
+  const slotsState =
+    slotsLoadState?.key === slotsRequestKey ? slotsLoadState : null;
+  const slotError = slotsState?.status === "error" ? slotsState.error : null;
+  const isSlotsPending = Boolean(selectedDate) && slotsState === null;
+  const availableSlots =
+    slotsState?.status === "success" ? slotsState.slots : [];
+
   const isBookingLocked =
     bookingStatus === "submitting" || bookingStatus === "uncertain";
+  const currentMonthDate = new Date(
+    Date.UTC(visibleMonth.year, visibleMonth.month - 1, 1),
+  );
+  const leadingDays = currentMonthDate.getUTCDay();
+  const daysInMonth = new Date(
+    Date.UTC(visibleMonth.year, visibleMonth.month, 0),
+  ).getUTCDate();
+  const calendarByDate = new Map(
+    calendarDays.map((day) => [day.date, day] as const),
+  );
+  const calendarCells = [
+    ...Array.from({ length: leadingDays }, () => null),
+    ...Array.from({ length: daysInMonth }, (_, index) => {
+      const date = `${monthKey}-${String(index + 1).padStart(2, "0")}`;
+      return { date, day: calendarByDate.get(date) };
+    }),
+  ];
+  const canGoToPreviousMonth =
+    visibleMonth.year > 2026 || visibleMonth.month > 1;
+  const canGoToNextMonth =
+    visibleMonth.year < 9999 || visibleMonth.month < 12;
+  const timeZoneOffset = formatInTimeZone(new Date(), timeZone, "zzz");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let isCancelled = false;
+
+    void fetchHiringAvailabilityCalendar(
+      service.provider.id,
+      {
+        items: [{ serviceId: service.id, quantity: 1 }],
+        month: visibleMonth.month,
+        year: visibleMonth.year,
+      },
+      controller.signal,
+    ).then(
+      (response) => {
+        if (!isCancelled) {
+          setCalendarLoadState({
+            key: calendarRequestKey,
+            status: "success",
+            calendar: response.calendar,
+          });
+        }
+      },
+      (error: unknown) => {
+        if (!isCancelled && !controller.signal.aborted) {
+          setCalendarLoadState({
+            key: calendarRequestKey,
+            status: "error",
+            error: getError(
+              error,
+              "Unable to load appointment dates. Please try again.",
+            ),
+          });
+        }
+      },
+    );
+
+    return () => {
+      isCancelled = true;
+      controller.abort();
+    };
+  }, [
+    calendarRequestKey,
+    service.id,
+    service.provider.id,
+    visibleMonth.month,
+    visibleMonth.year,
+  ]);
+
+  useEffect(() => {
+    if (!selectedDate) {
+      return;
+    }
+
+    const controller = new AbortController();
+    let isCancelled = false;
+
+    void fetchHiringAvailableSlots(
+      service.provider.id,
+      {
+        date: selectedDate,
+        items: [{ serviceId: service.id, quantity: 1 }],
+      },
+      controller.signal,
+    ).then(
+      (response) => {
+        if (!isCancelled) {
+          const now = Date.now();
+          const slots = response.slots
+            .map((slot) => ({
+              ...slot,
+              startsAt: fromZonedTime(
+                `${selectedDate}T${slot.start}:00`,
+                timeZone,
+              ).toISOString(),
+            }))
+            .filter((slot) => Date.parse(slot.startsAt) > now);
+          setSlotsLoadState({
+            key: slotsRequestKey,
+            status: "success",
+            slots,
+          });
+        }
+      },
+      (error: unknown) => {
+        if (!isCancelled && !controller.signal.aborted) {
+          setSlotsLoadState({
+            key: slotsRequestKey,
+            status: "error",
+            error: getError(
+              error,
+              "Unable to load appointment times. Please try again.",
+            ),
+          });
+        }
+      },
+    );
+
+    return () => {
+      isCancelled = true;
+      controller.abort();
+    };
+  }, [
+    selectedDate,
+    service.id,
+    service.provider.id,
+    slotsRequestKey,
+    timeZone,
+  ]);
 
   useEffect(() => {
     if (confirmedBooking) {
@@ -98,24 +302,29 @@ export default function AppointmentPicker({
     if (isBookingLocked) {
       return;
     }
-    if (availability.length === 0) {
-      setAvailability(getAvailability(timeZone));
-    }
     setSelectedDate(date);
     setSelectedSlot(null);
     pendingAttemptRef.current = null;
     clearBookingFeedback();
   }
 
-  function showNextAvailableDate() {
+  function changeMonth(offset: number) {
     if (isBookingLocked) {
       return;
     }
-    const Days = getAvailability(timeZone);
-    const nextAvailableDay = Days.find((day) => day.slots.length > 0);
 
-    setAvailability(Days);
-    setSelectedDate(nextAvailableDay?.date ?? "");
+    const nextMonth = new Date(
+      Date.UTC(visibleMonth.year, visibleMonth.month - 1 + offset, 1),
+    );
+    if (nextMonth.getUTCFullYear() < 2026) {
+      return;
+    }
+
+    setVisibleMonth({
+      year: nextMonth.getUTCFullYear(),
+      month: nextMonth.getUTCMonth() + 1,
+    });
+    setSelectedDate("");
     setSelectedSlot(null);
     pendingAttemptRef.current = null;
     clearBookingFeedback();
@@ -130,29 +339,15 @@ export default function AppointmentPicker({
     clearBookingFeedback();
   }
 
-  function handleSlotConflict(startsAt: string) {
-    const conflictedDate = formatInTimeZone(startsAt, timeZone, "yyyy-MM-dd");
-    setAvailability((currentAvailability) =>
-      currentAvailability.map((day) => {
-        if (day.date !== conflictedDate) {
-          return day;
-        }
-        const remainingSlots = day.slots.filter(
-          (slot) => slot.startsAt !== startsAt,
-        );
-        return {
-          ...day,
-          slots: remainingSlots,
-          status: remainingSlots.length > 0 ? "available" : "fully-booked",
-        };
-      }),
-    );
+  function handleSlotConflict() {
     setSelectedSlot(null);
     pendingAttemptRef.current = null;
     setBookingStatus("conflict");
     setBookingMessage(
-      "That time was just booked. Choose another available time or date; your email is still here.",
+      "That time or booking request is already in use. Availability has been refreshed. If you were retrying a booking whose result was uncertain, verify it with the provider before booking another time.",
     );
+    setCalendarRetryCount((count) => count + 1);
+    setSlotRetryCount((count) => count + 1);
   }
 
   async function sendBookingAttempt(attempt: BookingAttempt) {
@@ -160,75 +355,45 @@ export default function AppointmentPicker({
     setBookingMessage("Submitting your booking securely...");
 
     try {
-      const response = await fetch("/api//bookings", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": attempt.idempotencyKey,
-          ...(attempt.simulateResponseLoss
-            ? { "X--Response-Loss": "after-commit" }
-            : {}),
-        },
-        body: JSON.stringify(attempt.payload),
-      });
-
-      let responseBody: unknown;
-      try {
-        responseBody = await response.json();
-      } catch {
-        setBookingStatus("uncertain");
-        setBookingMessage(
-          "We couldn't read the booking response. Your booking may have succeeded; retry safely to check without creating a duplicate.",
-        );
-        return;
-      }
-
-      if (response.ok) {
-        const parsedResponse =
-          BookingResponseSchema.safeParse(responseBody);
-        if (!parsedResponse.success) {
-          setBookingStatus("uncertain");
-          setBookingMessage(
-            "The booking response was incomplete. Retry safely to check whether your booking succeeded.",
-          );
-          return;
-        }
-        setConfirmedBooking(parsedResponse.data.booking);
-        setBookingStatus("confirmed");
-        setBookingMessage(null);
-        return;
-      }
-
-      const parsedError = BookingErrorSchema.safeParse(responseBody);
-      if (
-        response.status === 409 &&
-        parsedError.success &&
-        parsedError.data.code === "SLOT_UNAVAILABLE"
-      ) {
-        handleSlotConflict(attempt.payload.startsAt);
-        return;
-      }
-
-      if (response.status >= 500) {
-        setBookingStatus("uncertain");
-        setBookingMessage(
-          "We couldn't confirm the response. Your booking may have succeeded; retry safely to check without creating a duplicate.",
-        );
-        return;
-      }
-
-      setBookingStatus("error");
-      setBookingMessage(
-        parsedError.success
-          ? parsedError.data.message
-          : "We couldn't submit the booking. Please review your details and try again.",
+      const booking = await createHiringBooking(
+        service.provider.id,
+        attempt.payload,
+        new AbortController().signal,
       );
-    } catch (error) {
-      const networkMessage =
-        error instanceof Error ? error.message : "The network request failed.";
+
+      if (
+        booking.providerId !== service.provider.id ||
+        booking.serviceId !== service.id ||
+        Date.parse(booking.startsAt) !== Date.parse(attempt.payload.startsAt)
+      ) {
+        throw new Error(
+          "The booking API returned details for a different appointment.",
+        );
+      }
+
+      setConfirmedBooking({ ...booking, email: attempt.payload.email });
+      setBookingStatus("confirmed");
+      setBookingMessage(null);
+    } catch (error: unknown) {
+      if (error instanceof HiringApiError && error.status === 409) {
+        handleSlotConflict();
+        return;
+      }
+
+      if (error instanceof HiringApiError && error.status < 500) {
+        pendingAttemptRef.current = null;
+        setBookingStatus("error");
+        setBookingMessage(error.message);
+        return;
+      }
+
+      const detail =
+        error instanceof HiringApiError || !(error instanceof Error)
+          ? ""
+          : ` (${error.message})`;
       setBookingStatus("uncertain");
       setBookingMessage(
-        `We couldn't confirm the response (${networkMessage}). Your booking may have succeeded; retry safely to check without creating a duplicate.`,
+        `We couldn't confirm the response${detail}. Your booking may have succeeded; retry safely to check using the same idempotency key.`,
       );
     }
   }
@@ -237,11 +402,24 @@ export default function AppointmentPicker({
     if (!selectedSlot) {
       return;
     }
-    const parsedRequest = BookingRequestSchema.safeParse({
-      serviceId: service.id,
+
+    const fingerprint = JSON.stringify({
       email: values.email,
+      serviceId: service.id,
       startsAt: selectedSlot,
     });
+    const previousAttempt = pendingAttemptRef.current;
+    const idempotencyKey =
+      previousAttempt?.fingerprint === fingerprint
+        ? previousAttempt.idempotencyKey
+        : crypto.randomUUID();
+    const parsedRequest = hiringBookingRequestSchema.safeParse({
+      email: values.email,
+      idempotencyKey,
+      serviceId: service.id,
+      startsAt: selectedSlot,
+    });
+
     if (!parsedRequest.success) {
       setBookingStatus("error");
       setBookingMessage(
@@ -251,24 +429,18 @@ export default function AppointmentPicker({
       return;
     }
 
-    const payload = parsedRequest.data;
-    const fingerprint = JSON.stringify(payload);
-    const currentAttempt = pendingAttemptRef.current;
-    const attempt =
-      currentAttempt?.fingerprint === fingerprint
-        ? currentAttempt
-        : {
-            fingerprint,
-            idempotencyKey: crypto.randomUUID(),
-            payload,
-            simulateResponseLoss,
-          };
-
+    const attempt = {
+      fingerprint,
+      idempotencyKey,
+      payload: parsedRequest.data,
+    };
     pendingAttemptRef.current = attempt;
     await sendBookingAttempt(attempt);
   }
 
-  async function handleFormSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleBookingFormSubmit(
+    event: FormEvent<HTMLFormElement>,
+  ) {
     event.preventDefault();
     if (await form.trigger("email")) {
       await createBooking(form.getValues());
@@ -280,7 +452,7 @@ export default function AppointmentPicker({
     if (!pendingAttempt) {
       setBookingStatus("error");
       setBookingMessage(
-        "The original booking details are no longer available. Please select a time and try again.",
+        "The original booking details are no longer available. Select a time and try again.",
       );
       return;
     }
@@ -315,16 +487,14 @@ export default function AppointmentPicker({
             <dt className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
               Service
             </dt>
-            <dd className="mt-1 font-medium text-foreground">
-              {confirmedBooking.serviceName}
-            </dd>
+            <dd className="mt-1 font-medium text-foreground">{service.name}</dd>
           </div>
           <div>
             <dt className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
               Provider
             </dt>
             <dd className="mt-1 font-medium text-foreground">
-              {confirmedBooking.provider}
+              {service.provider.name}
             </dd>
           </div>
           <div>
@@ -334,11 +504,11 @@ export default function AppointmentPicker({
             <dd className="mt-1 font-medium text-foreground">
               {formatInTimeZone(
                 confirmedBooking.startsAt,
-                confirmedBooking.timeZone,
+                timeZone,
                 "EEEE, MMMM d 'at' h:mm a zzz",
               )}
               <span className="mt-1 block text-xs text-muted-foreground">
-                {confirmedBooking.timeZone}
+                {timeZone}
               </span>
             </dd>
           </div>
@@ -347,7 +517,7 @@ export default function AppointmentPicker({
               Price
             </dt>
             <dd className="mt-1 font-medium text-foreground">
-              {priceFormatter.format(confirmedBooking.price)}
+              {priceFormatter.format(service.price)}
             </dd>
           </div>
           <div className="sm:col-span-2">
@@ -376,109 +546,146 @@ export default function AppointmentPicker({
   return (
     <section
       aria-label="Appointment availability"
-      aria-busy={bookingStatus === "submitting"}
+      aria-busy={
+        isCalendarPending ||
+        isSlotsPending ||
+        bookingStatus === "submitting"
+      }
       className="mt-7 max-w-3xl"
     >
       <p id="appointment-time-zone" className="text-sm text-muted-foreground">
         Dates and times are shown in {timeZone} ({timeZoneOffset}).
       </p>
 
-      <div className="mt-5 grid gap-2">
-        <label
-          htmlFor="appointment-date"
-          className="text-sm font-medium text-foreground"
-        >
-          Choose a date
-        </label>
-        <Input
-          id="appointment-date"
-          type="date"
-          value={selectedDate}
-          min={availability[0]?.date}
-          max={availability.at(-1)?.date}
-          aria-describedby="appointment-time-zone appointment-date-hint"
-          disabled={isBookingLocked}
-          onChange={(event) => chooseDate(event.target.value)}
-          className="max-w-sm"
-        />
-        <p id="appointment-date-hint" className="text-xs text-muted-foreground">
-          Choose a date in the next two weeks to check availability.{" "}
-          {availability.length === 0 && (
+      <div className="mt-5 rounded-2xl border border-border bg-background p-4 sm:p-5">
+        <div className="flex items-center justify-between gap-3">
+          <h3 className="font-semibold text-foreground">{monthLabel}</h3>
+          <div className="flex gap-2">
             <Button
               type="button"
-              variant="link"
-              disabled={isBookingLocked}
-              onClick={showNextAvailableDate}
-              className="h-auto min-h-0 px-0 py-0"
+              variant="outline"
+              size="icon"
+              aria-label="Previous month"
+              disabled={!canGoToPreviousMonth || isBookingLocked}
+              onClick={() => changeMonth(-1)}
             >
-              Show the next available date
+              <ChevronLeft aria-hidden="true" />
             </Button>
-          )}
-        </p>
-      </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              aria-label="Next month"
+              disabled={!canGoToNextMonth || isBookingLocked}
+              onClick={() => changeMonth(1)}
+            >
+              <ChevronRight aria-hidden="true" />
+            </Button>
+          </div>
+        </div>
 
-      {availability.length > 0 && (
-        <>
-          <div className="mt-6">
-            <h3 className="text-sm font-medium text-foreground">
-              Available dates
-            </h3>
+        {isCalendarPending ? (
+          <p role="status" className="py-8 text-center text-sm text-muted-foreground">
+            Loading appointment dates...
+          </p>
+        ) : calendarError ? (
+          <div className="py-7 text-center">
+            <p role="alert" className="text-sm text-destructive">
+              {calendarError.message}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              className="mt-3"
+              onClick={() => setCalendarRetryCount((count) => count + 1)}
+            >
+              Retry dates
+            </Button>
+          </div>
+        ) : calendarDays.length === 0 ? (
+          <p role="status" className="py-8 text-center text-sm text-muted-foreground">
+            No appointment dates were returned for this month. Try another
+            month.
+          </p>
+        ) : (
+          <>
+            <div
+              aria-hidden="true"
+              className="mt-5 grid grid-cols-7 gap-1 text-center text-xs font-medium text-muted-foreground"
+            >
+              {weekdayLabels.map((label) => (
+                <span key={label} className="py-2">
+                  {label}
+                </span>
+              ))}
+            </div>
             <div
               role="group"
-              aria-label="Available dates in the next two weeks"
-              className="mt-3 flex gap-2 overflow-x-auto pb-2"
+              aria-label={`Appointment dates for ${monthLabel}`}
+              className="grid grid-cols-7 gap-1"
             >
-              {availability.map((day) => {
-                const isUnavailable = day.slots.length === 0;
-                const dateLabel = formatDate(
-                  day.date,
-                  timeZone,
-                  "EEE, MMM d",
-                );
-                const statusLabel =
-                  day.status === "closed" ? "closed" : "fully booked";
-
-                return (
-                  <Button
-                    key={day.date}
-                    type="button"
-                    variant={
-                      selectedDate === day.date ? "secondary" : "outline"
-                    }
-                    disabled={isUnavailable || isBookingLocked}
-                    aria-pressed={selectedDate === day.date}
-                    aria-label={`${dateLabel}${isUnavailable ? `, ${statusLabel}` : ", available"}`}
-                    onClick={() => chooseDate(day.date)}
-                    className="min-w-28 flex-col gap-0 px-3 py-2"
-                  >
-                    <span>{dateLabel}</span>
-                    <span className="text-xs font-normal">
-                      {isUnavailable
-                        ? statusLabel
-                        : `${day.slots.length} times`}
-                    </span>
-                  </Button>
-                );
-              })}
+              {calendarCells.map((cell, index) =>
+                cell ? (
+                  <CalendarDateButton
+                    key={cell.date}
+                    date={cell.date}
+                    day={cell.day}
+                    timeZone={timeZone}
+                    selected={selectedDate === cell.date}
+                    disabled={cell.date < today || isBookingLocked}
+                    onSelect={chooseDate}
+                  />
+                ) : (
+                  <span
+                    key={`empty-${index}`}
+                    aria-hidden="true"
+                    className="min-h-16"
+                  />
+                ),
+              )}
             </div>
-          </div>
+            <p className="mt-3 text-xs text-muted-foreground">
+              Dates marked Open have appointment times. Closed and fully booked
+              dates can’t be selected.
+            </p>
+          </>
+        )}
+      </div>
 
-          {selectedDay && selectedDay.slots.length > 0 ? (
-            <fieldset className="mt-6" disabled={isBookingLocked}>
-              <legend className="text-sm font-medium text-foreground">
-                Available times for{" "}
-                {formatDate(
-                  selectedDay.date,
-                  timeZone,
-                  "EEEE, MMMM d",
-                )}
-              </legend>
+      {selectedDate && (
+        <div className="mt-6">
+          <h3 className="text-sm font-medium text-foreground">
+            Available times for{" "}
+            {formatDate(selectedDate, timeZone, "EEEE, MMMM d")}
+          </h3>
+
+          {isSlotsPending ? (
+            <p role="status" className="mt-3 text-sm text-muted-foreground">
+              Loading available times...
+            </p>
+          ) : slotError ? (
+            <div className="mt-3">
+              <p role="alert" className="text-sm text-destructive">
+                {slotError.message}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                className="mt-3"
+                onClick={() => setSlotRetryCount((count) => count + 1)}
+              >
+                Retry times
+              </Button>
+            </div>
+          ) : availableSlots.length > 0 ? (
+            <fieldset className="mt-3" disabled={isBookingLocked}>
+              <legend className="sr-only">Choose an appointment time</legend>
               <div
                 role="group"
                 aria-label="Available appointment times"
-                className="mt-3 flex flex-wrap gap-2"
+                className="flex flex-wrap gap-2"
               >
-                {selectedDay.slots.map(({ startsAt }) => {
+                {availableSlots.map(({ startsAt }) => {
                   const isSelected = selectedSlot === startsAt;
                   const timeLabel = formatInTimeZone(
                     startsAt,
@@ -510,43 +717,15 @@ export default function AppointmentPicker({
                 </p>
               )}
             </fieldset>
-          ) : selectedDate ? (
-            <div className="mt-6 rounded-2xl border border-dashed border-border bg-card/60 p-5">
-              <h3 className="font-semibold text-foreground">
-                {selectedDay?.status === "closed"
-                  ? "This provider is closed on this date"
-                  : selectedDay
-                    ? "No appointment times are available on this date"
-                    : "No availability for this date"}
-              </h3>
-              <p
-                role="status"
-                className="mt-2 text-sm leading-6 text-muted-foreground"
-              >
-                Choose another date to see available appointment times.
-              </p>
-              {suggestedDates.length > 0 && (
-                <div className="mt-4 flex flex-wrap gap-2">
-                  {suggestedDates.map((day) => (
-                    <Button
-                      key={day.date}
-                      type="button"
-                      variant="outline"
-                      disabled={isBookingLocked}
-                      onClick={() => chooseDate(day.date)}
-                    >
-                      {formatDate(day.date, timeZone, "EEE, MMM d")}
-                    </Button>
-                  ))}
-                </div>
-              )}
-            </div>
           ) : (
-            <p role="status" className="mt-6 text-sm text-muted-foreground">
-              Select a date to see available appointment times.
-            </p>
+            <div className="mt-3 rounded-2xl border border-dashed border-border bg-card/60 p-5">
+              <p role="status" className="text-sm leading-6 text-muted-foreground">
+                No appointment times are available for this date now. Choose
+                another open date.
+              </p>
+            </div>
           )}
-        </>
+        </div>
       )}
 
       {bookingMessage && (
@@ -571,12 +750,10 @@ export default function AppointmentPicker({
       {selectedSlot && (
         <form
           noValidate
-          onSubmit={handleFormSubmit}
+          onSubmit={handleBookingFormSubmit}
           className="mt-6 max-w-xl rounded-2xl border border-border bg-background p-5 sm:p-6"
         >
-          <h3 className="font-semibold text-foreground">
-            Your booking details
-          </h3>
+          <h3 className="font-semibold text-foreground">Your booking details</h3>
           <p className="mt-1 text-sm leading-6 text-muted-foreground">
             We’ll use your email for this appointment confirmation.
           </p>
@@ -618,28 +795,6 @@ export default function AppointmentPicker({
             )}
           </div>
 
-          {process.env.NODE_ENV === "development" && (
-            <div className="mt-4 flex items-start gap-2 rounded-xl bg-muted/60 p-3">
-              <input
-                id="simulate-response-loss"
-                type="checkbox"
-                checked={simulateResponseLoss}
-                disabled={isBookingLocked}
-                onChange={(event) =>
-                  setSimulateResponseLoss(event.target.checked)
-                }
-                className="mt-1 size-4 accent-primary"
-              />
-              <label
-                htmlFor="simulate-response-loss"
-                className="text-xs leading-5 text-muted-foreground"
-              >
-                 test: simulate a lost response after the booking is saved.
-                Retrying will use the same idempotency key.
-              </label>
-            </div>
-          )}
-
           <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center">
             {bookingStatus === "uncertain" ? (
               <Button
@@ -668,10 +823,59 @@ export default function AppointmentPicker({
                 )}
               </Button>
             )}
-            
           </div>
         </form>
       )}
     </section>
+  );
+}
+
+function CalendarDateButton({
+  date,
+  day,
+  timeZone,
+  selected,
+  disabled,
+  onSelect,
+}: {
+  date: string;
+  day: CalendarDay | undefined;
+  timeZone: string;
+  selected: boolean;
+  disabled: boolean;
+  onSelect: (date: string) => void;
+}) {
+  const statusLabel =
+    day?.status === "available"
+      ? "Open"
+      : day?.status === "closed"
+        ? "Closed"
+        : day
+          ? "Full"
+          : "No data";
+  const accessibleStatus =
+    day?.status === "available"
+      ? "available"
+      : day?.status === "closed"
+        ? "closed"
+        : day
+          ? "fully booked"
+          : "availability not provided";
+
+  return (
+    <Button
+      type="button"
+      variant={selected ? "secondary" : "outline"}
+      disabled={disabled || day?.status !== "available"}
+      aria-pressed={selected}
+      aria-label={`${formatDate(date, timeZone, "EEEE, MMMM d")}, ${accessibleStatus}`}
+      onClick={() => onSelect(date)}
+      className="min-h-16 w-full flex-col gap-0 px-0.5 py-2 text-xs"
+    >
+      <span className="font-semibold">{Number(date.slice(-2))}</span>
+      <span aria-hidden="true" className="text-[10px] leading-3">
+        {statusLabel}
+      </span>
+    </Button>
   );
 }

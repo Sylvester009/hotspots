@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { customerEmailSchema } from "@/lib/booking";
 import { getHiringApiUrl, hiringApiPaths } from "@/lib/api-config";
 
 const maximumPrice = 500_000_000;
@@ -96,6 +97,56 @@ export const hiringProviderDetailsSchema = z.object({
   slug: z.string().min(2).max(400),
 });
 
+const availabilityItemSchema = z.object({
+  serviceId: z.uuid(),
+  quantity: z.literal(1),
+});
+
+export const availabilityCalendarRequestSchema = z.object({
+  items: z.array(availabilityItemSchema).length(1),
+  month: z.number().int().min(1).max(12),
+  year: z.number().int().min(2026).max(9999),
+});
+
+export const availabilityCalendarResponseSchema = z.object({
+  calendar: z.array(
+    z.object({
+      date: z.iso.date(),
+      status: z.enum(["available", "fully_booked", "closed"]),
+    }),
+  ),
+});
+
+export const availableSlotsRequestSchema = z.object({
+  date: z.iso.date(),
+  items: z.array(availabilityItemSchema).length(1),
+});
+
+const localTimeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+
+export const availableSlotsResponseSchema = z.object({
+  slots: z.array(
+    z.object({
+      end: localTimeSchema,
+      start: localTimeSchema,
+    }),
+  ),
+});
+
+export const hiringBookingRequestSchema = z.object({
+  email: customerEmailSchema,
+  idempotencyKey: z.uuid(),
+  serviceId: z.uuid(),
+  startsAt: z.iso.datetime(),
+});
+
+export const hiringBookingResponseSchema = z.object({
+  id: z.uuid(),
+  providerId: z.uuid(),
+  serviceId: z.uuid(),
+  startsAt: z.iso.datetime(),
+});
+
 const paginationResponseSchema = z.object({
   isFirst: z.boolean(),
   isLast: z.boolean(),
@@ -131,6 +182,20 @@ export type HiringService = z.infer<typeof hiringServiceSchema>;
 export type HiringServiceDetails = z.infer<typeof hiringServiceDetailsSchema>;
 export type HiringProvider = z.infer<typeof hiringProviderSchema>;
 export type HiringProviderDetails = z.infer<typeof hiringProviderDetailsSchema>;
+export type AvailabilityCalendarRequest = z.infer<
+  typeof availabilityCalendarRequestSchema
+>;
+export type AvailabilityCalendarResponse = z.infer<
+  typeof availabilityCalendarResponseSchema
+>;
+export type AvailableSlotsRequest = z.infer<typeof availableSlotsRequestSchema>;
+export type AvailableSlotsResponse = z.infer<
+  typeof availableSlotsResponseSchema
+>;
+export type HiringBookingRequest = z.infer<typeof hiringBookingRequestSchema>;
+export type HiringBookingResponse = z.infer<
+  typeof hiringBookingResponseSchema
+>;
 export type HiringServiceCategory = z.infer<
   typeof hiringServiceCategorySchema
 >;
@@ -304,5 +369,72 @@ export async function fetchHiringServices(
     signal,
     listServicesResponseSchema,
     "service",
+  );
+}
+
+export async function fetchHiringAvailabilityCalendar(
+  providerId: string,
+  request: AvailabilityCalendarRequest,
+  signal: AbortSignal,
+) {
+  const parsedRequest = availabilityCalendarRequestSchema.parse(request);
+  return fetchHiringJson(
+    getHiringApiUrl(hiringApiPaths.availabilityCalendar(providerId)),
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(parsedRequest),
+    },
+    signal,
+    availabilityCalendarResponseSchema,
+    "availability calendar",
+  );
+}
+
+export async function fetchHiringAvailableSlots(
+  providerId: string,
+  request: AvailableSlotsRequest,
+  signal: AbortSignal,
+) {
+  const parsedRequest = availableSlotsRequestSchema.parse(request);
+  return fetchHiringJson(
+    getHiringApiUrl(hiringApiPaths.availableSlots(providerId)),
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(parsedRequest),
+    },
+    signal,
+    availableSlotsResponseSchema,
+    "available slots",
+  );
+}
+
+export async function createHiringBooking(
+  providerId: string,
+  request: HiringBookingRequest,
+  signal: AbortSignal,
+) {
+  const parsedProviderId = z.uuid().parse(providerId);
+  const parsedRequest = hiringBookingRequestSchema.parse(request);
+  return fetchHiringJson(
+    getHiringApiUrl(hiringApiPaths.bookings(parsedProviderId)),
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(parsedRequest),
+    },
+    signal,
+    hiringBookingResponseSchema,
+    "booking",
   );
 }
