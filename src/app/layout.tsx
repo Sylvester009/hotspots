@@ -52,7 +52,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
               aria-label="Main navigation"
               className="hidden items-center gap-9 text-sm font-medium text-muted-foreground sm:flex"
             >
-              <Link className="transition-colors hover:text-foreground" href="/#discover">
+              <Link className="transition-colors hover:text-foreground" href="/#service-list">
                 Discover
               </Link>
               <Link className="transition-colors hover:text-foreground" href="/#how-it-works">
@@ -61,10 +61,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             </nav>
 
             <Link
-              href="/#discover"
+              href="/#service-list"
               className="inline-flex h-10 items-center gap-2 rounded-full bg-foreground px-4 text-sm font-medium text-background transition hover:bg-primary focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary"
             >
-              Find your service
+              Create a service
               <ArrowUpRight aria-hidden="true" size={15} />
             </Link>
           </div>
