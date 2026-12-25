@@ -2,7 +2,14 @@
 
 import { useMemo, useState } from "react";
 import Image from "next/image";
-import { ChevronLeft, ChevronRight, Clock3, UserRound } from "lucide-react";
+import Link from "next/link";
+import {
+  ArrowRight,
+  ChevronLeft,
+  ChevronRight,
+  Clock3,
+  UserRound,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -187,10 +194,7 @@ export default function ServiceCatalog({
           {pageServices.map((service, index) => (
             <Card
               key={service.id}
-              role="group"
-              aria-labelledby={`service-${service.id}-title`}
-              tabIndex={0}
-              className="h-full overflow-hidden rounded-3xl border-border/80 bg-card shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+              className="h-full overflow-hidden rounded-3xl border-border/80 bg-card shadow-sm"
             >
               <div className="relative aspect-[4/3] overflow-hidden bg-muted">
                 <Image
@@ -211,10 +215,7 @@ export default function ServiceCatalog({
 
               <CardContent className="p-5 sm:p-6">
                 <div className="min-w-0">
-                  <CardTitle
-                    id={`service-${service.id}-title`}
-                    className="text-lg leading-snug"
-                  >
+                  <CardTitle className="text-lg leading-snug">
                     {service.name}
                   </CardTitle>
                   <CardDescription className="mt-2 line-clamp-2 min-h-12">
@@ -239,6 +240,14 @@ export default function ServiceCatalog({
                     {service.durationMinutes} min
                   </span>
                 </div>
+                <Link
+                  href={`/services/${service.id}`}
+                  aria-label={`View details for ${service.name}`}
+                  className="mt-5 inline-flex min-h-11 items-center gap-2 font-medium text-primary underline-offset-4 hover:underline focus-visible:rounded-md"
+                >
+                  View details
+                  <ArrowRight aria-hidden="true" size={16} />
+                </Link>
               </CardContent>
             </Card>
           ))}
